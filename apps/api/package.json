@@ -1,0 +1,11 @@
+{
+  "name": "@ghostchain/api",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@ghostchain/core": "*"
+  }
+}

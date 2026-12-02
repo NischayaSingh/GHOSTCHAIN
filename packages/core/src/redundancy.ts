@@ -1,7 +1,29 @@
+export interface ControllerState {
+  factor: number
+  lowRounds: number
+  smoothedLoss: number
+}
+
 export class RedundancyController {
   factor = 1.5
   private lowRounds = 0
   private smoothedLoss = 0
+
+  static fromState(state: ControllerState): RedundancyController {
+    const controller = new RedundancyController()
+    controller.factor = state.factor
+    controller.lowRounds = state.lowRounds
+    controller.smoothedLoss = state.smoothedLoss
+    return controller
+  }
+
+  state(): ControllerState {
+    return {
+      factor: this.factor,
+      lowRounds: this.lowRounds,
+      smoothedLoss: this.smoothedLoss,
+    }
+  }
 
   observe(dropout: number, timeouts: number): number {
     const loss = Math.min(1, dropout + timeouts)

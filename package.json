@@ -12,6 +12,9 @@
   },
   "scripts": {
     "dev": "vite --config apps/web/vite.config.ts --host 0.0.0.0",
+    "server": "tsx apps/api/src/server.ts",
+    "server:dev": "tsx watch apps/api/src/server.ts",
+    "start": "tsx apps/api/src/server.ts",
     "build": "vite build --config apps/web/vite.config.ts",
     "preview": "vite preview --config apps/web/vite.config.ts --host 0.0.0.0",
     "check": "tsc --noEmit",

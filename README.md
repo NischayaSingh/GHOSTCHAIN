@@ -12,9 +12,10 @@ npm run dev
 npm run check
 npm test
 npm run build
+npm start
 ```
 
-The browser simulator works without a backend, RPC endpoint, wallet, or account. A same-origin Node.js backend is included for AI assistance and deployment health checks. See [BACKEND.md](BACKEND.md) for local AI configuration and Vercel deployment instructions. Keep AI provider keys in server environment variables; never expose them in client-side `VITE_` variables.
+The simulator supports both an offline **Browser worker** mode and a persistent **Backend API** mode (selectable in the Network footer). A standalone Node.js backend (`apps/api/`) serves `/api/*` endpoints for simulation sessions, server-side KZG proving/verification, Groth16 verification, benchmarks, health checks, and AI assistance, and also serves the built `dist/` bundle in production. See [BACKEND.md](BACKEND.md) for backend endpoints, configuration, and Vercel deployment instructions. Keep AI provider keys in server environment variables; never expose them in client-side `VITE_` variables.
 
 ## Explore the demo
 
@@ -27,8 +28,9 @@ The browser simulator works without a backend, RPC endpoint, wallet, or account.
 
 | Path | Responsibility |
 | --- | --- |
-| `api/` | Vercel Node.js API functions (`/api/assist` and `/api/health`) |
-| `apps/web/assist.ts` | Server-side AI proxy; provider secrets remain on the server |
+| `apps/api/src/` | Node.js HTTP server, API router, persistent session store, KZG & verification services |
+| `api/` | Vercel Node.js API functions (`/api/health`, `/api/assist`, `/api/[...slug]`) |
+| `apps/web/assist.ts` | Re-export of server-side AI proxy for compatibility |
 | `packages/core/src/` | Erasure coding, commitments, sampling, simulation, and audits |
 | `apps/web/src/` | React UI, network Worker, and independent WASM verifier Worker |
 | `scripts/` | Fixture producer, benchmark configuration, and reproducible sweep |

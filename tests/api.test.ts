@@ -10,10 +10,11 @@ test('health endpoint reports readiness and rejects unsupported methods', async 
 
   const address = server.address()
   assert(address && typeof address !== 'string')
+  const { port } = address
 
   async function call(method: string) {
     return new Promise<{ status?: number, headers: Record<string, string | string[] | undefined>, body: string }>((resolve, reject) => {
-      const req = request({ hostname: '127.0.0.1', port: address.port, path: '/api/health', method }, res => {
+      const req = request({ hostname: '127.0.0.1', port, path: '/api/health', method }, res => {
         let body = ''
         res.setEncoding('utf8')
         res.on('data', chunk => { body += chunk })

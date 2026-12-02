@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["apps", "packages", "scripts", "tests"]
+  "include": ["api", "apps", "packages", "scripts", "tests"]
 }

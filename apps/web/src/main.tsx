@@ -6,6 +6,8 @@ import { BLOCK_BYTES, CELLS, COORDINATE_BYTES, DEFAULT_CONTROLS, DEMO_BLOCKS, HE
 import type { Controls, NodeStatus } from '@ghostchain/core/model'
 import { sample } from './client'
 import type { Session } from './client'
+import { backendApi } from './backend'
+import type { BackendHealth } from './backend'
 import { benchmarkSeries, Chart, ChartLegend, strategySeries } from './charts'
 import type { NetworkRequest, Snapshot, VerifyRequest } from './protocol'
 import { WorkerRpc } from './rpc'
@@ -26,6 +28,11 @@ const tabs = [
 type Tab = typeof tabs[number]['id']
 
 const initialTab = (): Tab => tabs.find(tab => `#${tab.id}` === window.location.hash)?.id ?? 'network'
+const initialEngine = (): 'worker' | 'backend' => {
+  const param = new URLSearchParams(window.location.search).get('engine')
+  if (param === 'backend' || param === 'worker') return param
+  return localStorage.getItem('ghostchain-engine') === 'backend' ? 'backend' : 'worker'
+}
 const statuses = Object.keys(nodeNames) as NodeStatus[]
 type HistoryPoint = { round: number, height: number, adaptive: number, static: number, recovered: boolean }
 const initialSeed = DEMO_BLOCKS[0]
@@ -50,14 +57,25 @@ function App() {
   const [showAdaptive, setShowAdaptive] = useState(true)
   const [auditError, setAuditError] = useState('')
   const [clientError, setClientError] = useState('')
+  const [engine, setEngine] = useState<'worker' | 'backend'>(initialEngine)
+  const [backendSessionId, setBackendSessionId] = useState<string | null>(() => localStorage.getItem('ghostchain-session-id'))
+  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null)
   const help = useRef<HTMLDialogElement>(null)
   const selectedNode = selected == null ? undefined : snapshot?.nodes[selected]
   const grid = useRef<HTMLDivElement>(null)
+  const engineRef = useRef(engine)
+  engineRef.current = engine
+  const sessionIdRef = useRef(backendSessionId)
+  sessionIdRef.current = backendSessionId
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('ghostchain-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    localStorage.setItem('ghostchain-engine', engine)
+  }, [engine])
 
   function closeNode() {
     if (selected != null) grid.current?.querySelectorAll('button')[selected]?.focus()
@@ -104,14 +122,60 @@ function App() {
     if (kind !== 'tick') setBusy(true)
     if (kind === 'audit') setAuditError('')
     try {
-      const request: NetworkRequest = kind === 'audit' ? { kind } : kind === 'reset'
-        ? { kind, controls: requestControls.current, seed: resetSeed }
-        : kind === 'publish' ? { kind, input, controls: requestControls.current }
-          : { kind, controls: requestControls.current }
-      const next = await network.call<Snapshot>(request)
+      let next: Snapshot
+      if (engineRef.current === 'backend') {
+        let currentId = sessionIdRef.current
+        if (!currentId) {
+          const [created, health] = await Promise.all([
+            backendApi.ensureSession(null, resetSeed, requestControls.current),
+            backendApi.health().catch(() => null),
+          ])
+          currentId = created.id
+          sessionIdRef.current = currentId
+          setBackendSessionId(currentId)
+          localStorage.setItem('ghostchain-session-id', currentId)
+          if (health) setBackendHealth(health)
+          next = created.latest
+          setHistory(created.history.slice(-24))
+          seeingRound.current = next.round
+          if (kind === 'publish' || kind === 'reset') {
+            const record = kind === 'publish'
+              ? await backendApi.publish(currentId, requestControls.current, input)
+              : await backendApi.reset(currentId, resetSeed, requestControls.current)
+            next = record.latest
+            setHistory(record.history.slice(-24))
+          } else if (kind === 'audit') {
+            const record = await backendApi.audit(currentId)
+            next = record.latest
+            setHistory(record.history.slice(-24))
+          }
+        } else {
+          const record = kind === 'audit'
+            ? await backendApi.audit(currentId)
+            : kind === 'reset'
+              ? await backendApi.reset(currentId, resetSeed, requestControls.current)
+              : kind === 'publish'
+                ? await backendApi.publish(currentId, requestControls.current, input)
+                : await backendApi.tick(currentId, requestControls.current)
+          next = record.latest
+          if (kind === 'reset') {
+            setHistory(record.history.slice(-24))
+            seeingRound.current = next.round
+          } else if (record.history.length > 0 && seeingRound.current === 0) {
+            setHistory(record.history.slice(-24))
+            seeingRound.current = next.round
+          }
+        }
+      } else {
+        const request: NetworkRequest = kind === 'audit' ? { kind } : kind === 'reset'
+          ? { kind, controls: requestControls.current, seed: resetSeed }
+          : kind === 'publish' ? { kind, input, controls: requestControls.current }
+            : { kind, controls: requestControls.current }
+        next = await network.call<Snapshot>(request)
+      }
       if (kind === 'reset') {
-        setHistory([])
-        seeingRound.current = 0
+        if (engineRef.current === 'worker') setHistory([])
+        if (engineRef.current === 'worker') seeingRound.current = 0
       }
       if (kind === 'publish' || kind === 'reset') setSession(null)
       receive(next)
@@ -164,14 +228,56 @@ function App() {
     window.history.pushState(null, '', `#${next}`)
   }
 
+  async function switchEngine(nextEngine: 'worker' | 'backend') {
+    if (nextEngine === engine) return
+    engineRef.current = nextEngine
+    setEngine(nextEngine)
+    setError('')
+    setSession(null)
+    if (nextEngine === 'backend') {
+      try {
+        setBusy(true)
+        const parsedSeed = Number(seed)
+        const effectiveSeed = Number.isSafeInteger(parsedSeed) && parsedSeed >= 0 && parsedSeed <= 0xffffffff ? parsedSeed : initialSeed
+        const [record, health] = await Promise.all([
+          backendApi.ensureSession(sessionIdRef.current, effectiveSeed, requestControls.current),
+          backendApi.health().catch(() => null),
+        ])
+        sessionIdRef.current = record.id
+        setBackendSessionId(record.id)
+        localStorage.setItem('ghostchain-session-id', record.id)
+        setBackendHealth(health)
+        requestControls.current = record.controls
+        setControls(record.controls)
+        setSeed(String(record.seed))
+        setHistory(record.history.slice(-24))
+        seeingRound.current = record.latest.round
+        setSnapshot(record.latest)
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause))
+        setRunning(false)
+      } finally {
+        setBusy(false)
+      }
+    } else {
+      setHistory([])
+      seeingRound.current = 0
+      void networkAction('tick')
+    }
+  }
+
   async function verify(tamper: boolean) {
     if (verifying) return
     setVerifying(true)
     setClientError('')
     setSession(null)
     try {
-      setSession(await sample(network, verifier, count, rounds, tamper))
-      setCryptoStatus('ready')
+      if (engineRef.current === 'backend' && sessionIdRef.current) {
+        setSession(await backendApi.sample(sessionIdRef.current, count, rounds, tamper))
+      } else {
+        setSession(await sample(network, verifier, count, rounds, tamper))
+        setCryptoStatus('ready')
+      }
     } catch (cause) {
       setClientError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -320,8 +426,14 @@ function App() {
             </div>
           </section>
         </div>
-        <div className="network-footer"><label>Simulation seed <input type="number" min={0} max={0xffffffff} value={seed} onChange={event => setSeed(event.currentTarget.value)} /></label>
-          <button className="button secondary compact" disabled={busy || verifying || !snapshot} onClick={reset}>Reset network</button></div>
+        <div className="network-footer">
+          <label>Execution engine <Select label="Execution engine" value={engine} onChange={value => void switchEngine(value === 'backend' ? 'backend' : 'worker')}>
+            <option value="worker">Browser worker</option>
+            <option value="backend">Backend API</option>
+          </Select></label>
+          <label>Simulation seed <input type="number" min={0} max={0xffffffff} value={seed} onChange={event => setSeed(event.currentTarget.value)} /></label>
+          <button className="button secondary compact" disabled={busy || verifying || !snapshot} onClick={reset}>Reset network</button>
+        </div>
       </>}
       {tab === 'client' && <>
         <section className="page-head"><div><h1>Light client</h1><p>Sample authenticated cells from the current block without downloading the full block.</p></div>
@@ -342,9 +454,9 @@ function App() {
                 <option value={1}>1 round</option><option value={2}>2 rounds</option>
               </Select></label>
               <div className="actions">
-                {cryptoStatus === 'failed' && <button className="button secondary" onClick={() => void warmup()}>Retry WASM</button>}
-                <button className="button secondary" disabled={!snapshot || busy || verifying || cryptoStatus !== 'ready'} onClick={() => void verify(false)}><ShieldCheck size={16} />{verifying ? 'Verifying…' : 'Verify samples'}</button>
-                <button className="button secondary" disabled={!snapshot || busy || verifying || cryptoStatus !== 'ready'} onClick={() => void verify(true)}>Test tampered cell</button>
+                {engine === 'worker' && cryptoStatus === 'failed' && <button className="button secondary" onClick={() => void warmup()}>Retry WASM</button>}
+                <button className="button secondary" disabled={!snapshot || busy || verifying || (engine === 'worker' && cryptoStatus !== 'ready')} onClick={() => void verify(false)}><ShieldCheck size={16} />{verifying ? 'Verifying…' : 'Verify samples'}</button>
+                <button className="button secondary" disabled={!snapshot || busy || verifying || (engine === 'worker' && cryptoStatus !== 'ready')} onClick={() => void verify(true)}>Test tampered cell</button>
               </div>
             </div>
             {rounds === 2 && <p className="note sampling-limit">Two rounds allow up to {multiRoundLimit} cells per round within the 1% budget.</p>}
@@ -359,7 +471,7 @@ function App() {
         <p className="subtle"><CircleHelp size={16} /> Availability claims are probabilistic. This simulator also checks reconstruction by decoding the original block byte for byte.</p>
       </>}
       {tab === 'benchmarks' && <Benchmarks ready={cryptoStatus === 'ready' && !!snapshot} customBlock={snapshot?.sourceBytes != null} />}
-      <footer><span>GHOSTCHAIN</span><a href="./project/">Project files</a><span>Browser-only proof of concept</span></footer>
+      <footer><span>GHOSTCHAIN</span><a href="./project/">Project files</a><span>{engine === 'backend' ? `Backend API${backendHealth ? ` · ${backendHealth.persistence}` : ''}${backendSessionId ? ` · ${backendSessionId}` : ''}` : 'Browser worker · Node backend ready'}</span></footer>
     </main>
   </>
 }
